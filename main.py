@@ -1,6 +1,7 @@
-from pytube import YouTube
+import shutil
+
 from moviepy.editor import *
-import os, shutil
+from pytube import YouTube
 
 
 def get_mp3():
