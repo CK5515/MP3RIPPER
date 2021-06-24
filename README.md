@@ -17,5 +17,5 @@ Instructions:
 
 Enjoy!!!
 
-*** In case of "urllib.error.HTTPError: HTTP Error 404: Not Found", upgrade pytube by run in terminal:<br/>
-<code>python -m pip install --upgrade pytube</code>
+*** In case of "urllib.error.HTTPError: HTTP Error 404: Not Found", upgrade pytube to newer version by run in terminal:<br/>
+<code>python -m pip install --upgrade pytube</code> ***
