@@ -19,7 +19,7 @@ Enjoy!!!<br><br>
 *** In case of "raise RegexMatchError( pytube.exceptions.RegexMatchError: get_throttling_function_name: could not find match for multiple", change parser.py and cipher.py as below:<br>
 
 Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\parser.py line 152 to:<br>
-<code>func_regex = re.compile(r"function([^)]*)")</code><br>
+<code>func_regex = re.compile(r"function\([^)]*\)")</code><br>
 
 Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\cipher.py line 273 and 274 in def get_throttling_function_name(js: str) -> str function to:<br>
 <code>r'a.[a-zA-Z]\s*&&\s*([a-z]\s*=\sa.get("n"))\s&&\s*'</code><br>
