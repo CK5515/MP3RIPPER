@@ -16,6 +16,16 @@ Instructions:
 3. Copy code from main.py
 
 Enjoy!!!
+*** In case of "raise RegexMatchError( pytube.exceptions.RegexMatchError: get_throttling_function_name: could not find match for multiple", change parser.py and cipher.py as below:<br>
+
+Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\parser.py line 152 to:<br>
+<code>func_regex = re.compile(r"function([^)]*)")</code><br>
+
+Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\cipher.py line 273 and 274 in def get_throttling_function_name(js: str) -> str function to:<br>
+<code>r'a.[a-zA-Z]\s*&&\s*([a-z]\s*=\sa.get("n"))\s&&\s*'</code><br>
+<code>r'([a-z]\s*=\s*([a-zA-Z0-9$]{2,3})([\d+])?([a-z])',</code><br>
+and in line 289 to:<br>
+<code>nfunc=re.escape(function_match.group(1))),</code> ***<br>
 
 *** In case of "urllib.error.HTTPError: HTTP Error 404: Not Found", upgrade pytube to newer version by run in terminal:<br/>
 <code>python -m pip install --upgrade pytube</code> ***
