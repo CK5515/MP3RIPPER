@@ -33,4 +33,4 @@ and in line 289 to:<br>
 <code>python -m pip install --upgrade pytube</code> ***
 
 *** In case of "pytube.exceptions.AgeRestrictedError: vvDogoFw4B8 is age restricted, and can't be accessed without logging in."
-change line 253 in file __main__.py from client='ANDROID_EMBED' to client='ANDROID' ***
+change line 253 in file __main__.py from <code>client='ANDROID_EMBED'</code> to <code>client='ANDROID'</code> ***
