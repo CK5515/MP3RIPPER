@@ -33,7 +33,8 @@ and in line 289 to:<br>
 <code>python -m pip install --upgrade pytube</code> ***
 
 *** In case of "pytube.exceptions.AgeRestrictedError: vvDogoFw4B8 is age restricted, and can't be accessed without logging in."<br/>
-change line 253 in file <code>\_\_main\_\_.py</code> from <code>client='ANDROID_EMBED'</code> to <code>client='ANDROID'</code> ***<br/><br/>
+change line 253 in file <code>\_\_main\_\_.py</code> from <code>client='ANDROID_EMBED'</code> to <code>client='ANDROID_CREATOR'</code><br/>
+change line 223 in file <code>innertube.py</code> from <code>client='ANDROID_EMBED'</code> to <code>client='ANDROID_CREATOR'</code>***<br/><br/>
 
 *** In case of "urllib.error.HTTPError: HTTP Error 400: Bad Request"<br/>
 in terminal:<br/>
