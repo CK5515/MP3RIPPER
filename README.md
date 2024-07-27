@@ -22,8 +22,9 @@ Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\parser.py line 152 to:<
 <code>func_regex = re.compile(r"function\([^)]*\)")</code><br>
 
 Change in ...\YouTubeToMp3\venv\Lib\site-packages\pytube\cipher.py line 273 and 274 in def get_throttling_function_name(js: str) -> str function to:<br>
-<code>r'a\.[a-zA-Z]\s*&&\s*\([a-z]\s*=\s*a\.get\("n"\)\)\s*&&\s*'</code><br>
-<code>r'\([a-z]\s*=\s*([a-zA-Z0-9$]{2,3})(\[\d+\])?\([a-z]\)',</code><br>
+<code>r'a\.[a-zA-Z]\s*&&\s*\([a-z]\s*=\s*a\.get\("n"\)\)\s*&&.*?\|\|\s*([a-z]+)',</code><br>
+<code>r'\([a-z]\s*=\s*([a-zA-Z0-9$]+)(\[\d+\])?\([a-z]\)',</code><br>
+<code>r'\([a-z]\s*=\s*([a-zA-Z0-9$]+)(\[\d+\])\([a-z]\)',</code><br>
 
 
 and in line 289 to:<br>
