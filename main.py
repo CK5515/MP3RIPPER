@@ -1,5 +1,24 @@
 import shutil
 
+from pytubefix import YouTube
+
+
+
+def get_mp3():
+    url = input("Enter link -> ")
+    print("Converting... please wait")
+    mp3 = YouTube(url).streams.get_audio_only().download()
+    shutil.move(mp3, r"D:\YTD")
+    print("Downloaded and saved")
+
+
+i = 0
+while i < 1:
+    get_mp3()
+
+
+""" OLD CODE BELOW:
+
 from moviepy.editor import *
 from pytube import YouTube
 
@@ -22,4 +41,4 @@ def get_mp3():
 
 i = 0 # lines 23 to 25 can be replaced with get_mp3() for one time run
 while i < 1:
-    get_mp3()
+    get_mp3() """
