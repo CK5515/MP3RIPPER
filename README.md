@@ -9,7 +9,7 @@ Requirements:
 
 
 Instructions:
-1. Create python project with name of your choice
+1. Create python project with name of your choice - welcome script needed for main.py file
 2. Create import (in terminal): 
    - <code>pip install pytubefix</code>
 3. Copy code from main.py
