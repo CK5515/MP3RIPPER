@@ -12,8 +12,7 @@ fi
 # Activate and install packages
 source venv/bin/activate
 pip install --upgrade pip
-pip install flask pytubefix
-pip install qrcode
+pip install flask pytubefix qrcode pillow
 echo ""
 echo "Setup complete! You can now run: ./run.sh"
 read -p "Press Enter to exit..."
