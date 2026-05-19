@@ -63,6 +63,18 @@ app = Flask(__name__)
 TEMP_FOLDER = Path("temp_downloads")
 TEMP_FOLDER.mkdir(exist_ok=True)
 
+def get_local_ip():
+    """Returns the real LAN IP address (e.g., 192.168.x.x)."""
+    try:
+        # Create a socket to an external address – this does not send data
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+        return ip
+    except Exception:
+        # Fallback
+        return "127.0.0.1"
+
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html>
@@ -82,7 +94,7 @@ HTML_TEMPLATE = """
 <body>
     <h2>🎵 YouTube to MP3</h2>
     <div class="info">
-        <strong>📱 Scan this QR code with your phone camera:</strong>
+        <strong>Scan this QR code with your phone camera:</strong>
     </div>
     <div class="qrcode">
         <img src="data:image/png;base64,{{ qr_image }}" alt="QR Code">
@@ -124,7 +136,6 @@ HTML_TEMPLATE = """
 """
 
 def generate_qr_base64(url: str) -> str:
-    """Generate QR code as base64 string for embedding in HTML."""
     qr = qrcode.QRCode(box_size=10, border=2)
     qr.add_data(url)
     qr.make(fit=True)
@@ -134,16 +145,12 @@ def generate_qr_base64(url: str) -> str:
     return base64.b64encode(buffered.getvalue()).decode()
 
 def print_terminal_qr(url: str):
-    """Print QR code to terminal using ASCII blocks (requires qrcode terminal)."""
     try:
-        import subprocess
-        # Use qrencode if available (better terminal output)
-        subprocess.run(['qrencode', '-t', 'ANSI256', url], check=False)
-    except FileNotFoundError:
-        # Fallback: simple text QR using qrcode module's console output
         qr = qrcode.QRCode(box_size=2, border=1)
         qr.add_data(url)
         qr.print_ascii(invert=True)
+    except:
+        print(f"Open this URL on your phone: {url}")
 
 def download_and_convert(url: str) -> Path:
     yt = YouTube(url)
@@ -159,8 +166,7 @@ def download_and_convert(url: str) -> Path:
 
 @app.route('/')
 def index():
-    hostname = socket.gethostname()
-    local_ip = socket.gethostbyname(hostname)
+    local_ip = get_local_ip()
     full_url = f"http://{local_ip}:5000"
     qr_b64 = generate_qr_base64(full_url)
     return render_template_string(HTML_TEMPLATE, ip_address=local_ip, qr_image=qr_b64)
@@ -200,23 +206,17 @@ def get_file(filename):
     return send_file(file_path, as_attachment=True, download_name=filename)
 
 if __name__ == '__main__':
-    hostname = socket.gethostname()
-    local_ip = socket.gethostbyname(hostname)
+    local_ip = get_local_ip()
     full_url = f"http://{local_ip}:5000"
     
     print("\n" + "="*60)
     print("📱 SCAN THIS QR CODE WITH YOUR PHONE CAMERA")
     print("="*60)
-    # Try to print a nice QR code in terminal
-    try:
-        qr = qrcode.QRCode(box_size=2, border=1)
-        qr.add_data(full_url)
-        qr.print_ascii(invert=True)
-    except:
-        print(f"Open this URL on your phone: {full_url}")
+    print_terminal_qr(full_url)
     
     print("\n" + "="*60)
     print(f"Server also available at: {full_url}")
+    print("Make sure your phone is on the same Wi-Fi network")
     print("Press Ctrl+C to stop the server")
     print("="*60 + "\n")
     
