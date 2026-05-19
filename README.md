@@ -20,5 +20,6 @@ STEP 3 – Use it:
   • The MP3 file is saved on your PC in the "YouTube_To_Mp3_Converter" folder.
 
 To stop the app: close the terminal window.
+
 If double-clicking doesn't work for scripts use: "bash setup.sh" in terminal
 <br>Enjoy!!!
