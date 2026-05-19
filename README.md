@@ -1,5 +1,5 @@
 
-YouTube to MP3 Converter – Easy Start
+YouTube to MP3 Converter Easy Start
 ===========================================
 
 STEP 1 – Install once:
