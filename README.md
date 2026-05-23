@@ -1,17 +1,25 @@
-# YouTube_To_Mp3_Converter
-Python application to convert YouTube video links to mp3
 
+YouTube to MP3 Converter Easy Start
+===========================================
 
-Requirements:
-1. Python (https://www.python.org/downloads/release/python-383/)
-2. PyCharm or other python IDE (https://www.jetbrains.com/pycharm/)
-3. pip (https://pip.pypa.io/en/stable/installing/#installing-with-get-pip-py)
+STEP 1 – Install once:
+  • Right‑click on "setup.sh" → Properties → Permissions → 
+    check "Allow executing as program"
+  • Double‑click "setup.sh" and choose "Run in Terminal"
+  • Wait until you see "Press Enter to exit" – then press Enter.
 
+STEP 2 – Run the app:
+  • Double‑click "run.sh" (also set executable if needed) 
+  • A terminal window will open with two addresses:
+       On this PC:   http://127.0.0.1:5000
+       On your phone: http://192.168.x.x:5000
+  • Open that address on your phone’s browser (same Wi‑Fi).
 
-Instructions:
-1. Create python project with name of your choice - welcome script needed for main.py file
-2. Create import (in terminal): 
-   - <code>pip install pytubefix</code>
-3. Copy code from main.py
+STEP 3 – Use it:
+  • Paste a YouTube link into the web page and click Download.
+  • The MP3 file is saved on your PC in the "YouTube_To_Mp3_Converter" folder.
 
-Enjoy!!!<br><br>
+To stop the app: close the terminal window.
+
+If double-clicking doesn't work for scripts use: "bash setup.sh" in terminal
+<br>Enjoy!!!
