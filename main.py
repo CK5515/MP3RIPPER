@@ -1,56 +1,15 @@
-import shutil
-
-from pytubefix import YouTube
-
-#code with incorrect file format and weird directory handling??
-
-'''def get_mp3():
-    url = input("Enter link -> ")
-    print("Converting... please wait")
-    mp3 = YouTube(url).streams.get_audio_only().download()
-    shutil.move(mp3, r"YouTube_To_Mp3_Converter")
-    print("Downloaded and saved")
-
-
-i = 0
-while i < 1:
-    get_mp3()'''
-
-
-# OLD CODE BELOW:
-
-"""from moviepy.editor import *
-from pytube import YouTube
-
-def get_mp3():
-    url = input("Enter link-> ")
-    print("Converting")
-    mp4 = YouTube(url).streams.get_lowest_resolution().download() # No point to get_highest_resolution() if you are not interested in video
-    mp3 = mp4.split(".mp4", 1)[0] + f".mp3" # Format can be changed by replace .mp3 to .wav for example
-
-    video_clip = VideoFileClip(mp4)
-    audio_clip = video_clip.audio
-    audio_clip.write_audiofile(mp3)
-
-    audio_clip.close()
-    video_clip.close()
-
-    os.remove(mp4)  # Remove video file after conversion
-    shutil.move(mp3, r"C:\Folder\To\Save\Mp3s")
-
-
-i = 0 # lines 23 to 25 can be replaced with get_mp3() for one time run
-while i < 1:
-    get_mp3() """
-    
-#localhost webapp version
-
 import os
 import shutil
 import socket
+import threading
+import time
 import webbrowser
+import zipfile
+import subprocess
+import uuid
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import quote
 
 import base64
 import qrcode
@@ -88,21 +47,58 @@ def generate_qr_base64(url: str) -> str:
     return base64.b64encode(buffered.getvalue()).decode()
 
 # ------------------------------------------------------------
-# Download & convert a single video to MP3
+# Download & convert a single video to MP3 with fallback
 # ------------------------------------------------------------
-def download_and_convert(url: str, output_dir: Path = None) -> Path:
+def download_and_convert(url: str, output_dir: Path = None, retries: int = 3) -> Path:
     if output_dir is None:
         output_dir = TEMP_FOLDER
-    yt = YouTube(url)
-    audio_stream = yt.streams.get_audio_only()
-    if not audio_stream:
-        raise RuntimeError("No audio-only stream found.")
-    temp_file = audio_stream.download(output_path=str(output_dir))
-    base = Path(temp_file).stem
-    mp3_path = output_dir / f"{base}.mp3"
-    shutil.move(temp_file, mp3_path)
-    return mp3_path
 
+    # First, try with pytubefix (with retries)
+    for attempt in range(1, retries + 1):
+        try:
+            app.logger.info(f"Download attempt {attempt} with pytubefix for {url}")
+            yt = YouTube(url)
+            audio_stream = yt.streams.get_audio_only()
+            if not audio_stream:
+                raise RuntimeError("No audio-only stream found.")
+            temp_file = audio_stream.download(output_path=str(output_dir))
+            base = Path(temp_file).stem
+            mp3_path = output_dir / f"{base}.mp3"
+            shutil.move(temp_file, mp3_path)
+            app.logger.info(f"Success with pytubefix: {mp3_path}")
+            return mp3_path
+        except (BrokenPipeError, subprocess.SubprocessError, Exception) as e:
+            app.logger.warning(f"pytubefix attempt {attempt} failed: {e}")
+            time.sleep(2)
+
+    # If all pytubefix attempts fail, use yt-dlp as fallback
+    app.logger.info(f"Falling back to yt-dlp for {url}")
+    try:
+        # Use a unique output template to avoid name collisions
+        output_template = str(output_dir / "%(title)s.%(ext)s")
+        cmd = [
+            "yt-dlp",
+            "--extract-audio",
+            "--audio-format", "mp3",
+            "--audio-quality", "0",
+            "--js-runtimes", "deno",          # explicitly use Deno
+            "--output", output_template,
+            url
+        ]
+        app.logger.info(f"Running: {' '.join(cmd)}")
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise RuntimeError(f"yt-dlp failed: {result.stderr}")
+        # Find the most recently created MP3 file
+        mp3_files = list(output_dir.glob("*.mp3"))
+        if not mp3_files:
+            raise RuntimeError("No MP3 file created by yt-dlp")
+        mp3_path = max(mp3_files, key=lambda p: p.stat().st_mtime)
+        app.logger.info(f"Success with yt-dlp: {mp3_path}")
+        return mp3_path
+    except Exception as e:
+        app.logger.error(f"yt-dlp fallback also failed: {e}")
+        raise RuntimeError(f"All download methods failed for {url}") from e
 
 # ------------------------------------------------------------
 # Flask routes
@@ -336,7 +332,6 @@ HTML_TEMPLATE = """
       }
     }
 
-    // Helper to safely parse JSON or HTML errors from the server
     async function safeFetchJson(url, options) {
       const response = await fetch(url, options);
       const text = await response.text();
@@ -344,7 +339,7 @@ HTML_TEMPLATE = """
       try {
         data = JSON.parse(text);
       } catch (e) {
-        throw new Error("Server crashed or returned invalid data: " + text.substring(0, 100));
+        throw new Error("Server error: " + text.substring(0, 100));
       }
       if (!response.ok) {
         throw new Error(data.error || 'Request failed');
@@ -367,57 +362,25 @@ HTML_TEMPLATE = """
 
       try {
         if (isPlaylist) {
-          // =======================
-          //  PLAYLIST LOGIC
-          // =======================
-          statusDiv.innerText = '⏳ Fetching playlist videos...';
-          
-          const pData = await safeFetchJson('/get_playlist', {
+          // PLAYLIST: download all as a single ZIP
+          statusDiv.innerText = '⏳ Processing playlist... (this may take a while)';
+          const data = await safeFetchJson('/download_playlist', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url })
           });
-
-          const videos = pData.videos;
-          
-          for (let i = 0; i < videos.length; i++) {
-            statusDiv.innerText = `⏳ Converting video ${i+1} of ${videos.length}...\\n(Allow multiple downloads if prompted)`;
-            
-            try {
-              const data = await safeFetchJson('/download', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url: videos[i] })
-              });
-              
-              if (data.download_url) {
-                const a = document.createElement('a');
-                a.href = data.download_url;
-                a.download = data.filename;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-              }
-            } catch (err) {
-              console.error('Failed on video', i+1, err);
-            }
-            
-            await new Promise(r => setTimeout(r, 1000));
+          if (data.download_url) {
+            window.location.href = data.download_url;
           }
-          statusDiv.innerText = `✅ Success! Processed ${videos.length} videos.`;
-
+          statusDiv.innerText = '✅ Playlist ZIP ready!';
         } else {
-          // =======================
-          //  SINGLE VIDEO LOGIC
-          // =======================
+          // SINGLE VIDEO
           statusDiv.innerText = '⏳ Converting... please wait';
-          
           const data = await safeFetchJson('/download', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url })
           });
-
           if (data.download_url) {
             window.location.href = data.download_url;
           }
@@ -448,28 +411,56 @@ def download_single():
         return jsonify({'error': 'No URL provided'}), 400
     try:
         mp3_file = download_and_convert(url)
+        # URL‑encode the filename to handle ?, &, #, etc.
+        encoded_name = quote(mp3_file.name)
         return jsonify({
-            'download_url': f'/get_file/{mp3_file.name}',
+            'download_url': f'/get_file/{encoded_name}',
             'filename': mp3_file.name
         })
     except PytubeFixError as e:
+        app.logger.error(f"YouTube error: {e}")
         return jsonify({'error': f'YouTube error: {e}'}), 500
     except Exception as e:
+        app.logger.error(f"Download error: {e}")
         return jsonify({'error': str(e)}), 500
 
-@app.route('/get_playlist', methods=['POST'])
-def get_playlist_videos():
+@app.route('/download_playlist', methods=['POST'])
+def download_playlist():
     data = request.get_json()
-    url = data.get('url', '').strip()
-    if not url:
+    playlist_url = data.get('url', '').strip()
+    if not playlist_url:
         return jsonify({'error': 'No URL provided'}), 400
+
     try:
-        playlist = Playlist(url)
-        videos = list(playlist.video_urls)
-        if not videos:
+        playlist = Playlist(playlist_url)
+        video_urls = list(playlist.video_urls)
+        if not video_urls:
             return jsonify({'error': 'No videos found in this playlist.'}), 404
-        return jsonify({'videos': videos})
+
+        # Create a ZIP in memory
+        zip_buffer = BytesIO()
+        with zipfile.ZipFile(zip_buffer, 'w') as zip_file:
+            for idx, vurl in enumerate(video_urls, 1):
+                app.logger.info(f"Processing video {idx}/{len(video_urls)}: {vurl}")
+                try:
+                    mp3_path = download_and_convert(vurl)
+                    arcname = f"{idx:02d}_{mp3_path.name}"
+                    zip_file.write(mp3_path, arcname=arcname)
+                    mp3_path.unlink()  # remove temp file immediately
+                except Exception as e:
+                    app.logger.warning(f"Failed on video {idx}: {e}")
+                    # Continue with next video
+        zip_buffer.seek(0)
+
+        # Send the ZIP file
+        return send_file(
+            zip_buffer,
+            as_attachment=True,
+            download_name='playlist_mp3s.zip',
+            mimetype='application/zip'
+        )
     except Exception as e:
+        app.logger.error(f"Playlist error: {e}")
         return jsonify({'error': str(e)}), 500
 
 @app.route('/get_file/<filename>')
@@ -477,16 +468,32 @@ def get_file(filename):
     file_path = TEMP_FOLDER / filename
     if not file_path.exists():
         return "File not found", 404
-        
-    @after_this_request
-    def delete_file(response):
+
+    # Schedule deletion after 60 seconds to allow retries
+    def delete_later():
+        time.sleep(60)
         try:
-            file_path.unlink()
-        except Exception:
-            pass
-        return response
-        
-    return send_file(file_path, as_attachment=True, download_name=filename)
+            file_path.unlink(missing_ok=True)
+            app.logger.info(f"Deleted {file_path}")
+        except Exception as e:
+            app.logger.warning(f"Could not delete {file_path}: {e}")
+
+    threading.Thread(target=delete_later, daemon=True).start()
+
+    try:
+        return send_file(
+            file_path,
+            as_attachment=True,
+            download_name=filename,
+            conditional=True   # supports range requests, helps with resuming
+        )
+    except BrokenPipeError:
+        # Client disconnected – the file will be cleaned up later
+        app.logger.info(f"Client disconnected while sending {filename}")
+        return "", 204
+    except Exception as e:
+        app.logger.error(f"Error sending {filename}: {e}")
+        return "Error serving file", 500
 
 # ------------------------------------------------------------
 # Start the server
@@ -498,7 +505,6 @@ if __name__ == '__main__':
     print("\n" + "="*60)
     print("📱 SCAN THIS QR CODE WITH YOUR PHONE CAMERA")
     print("="*60)
-    # ASCII QR in terminal (requires qrcode)
     try:
         qr = qrcode.QRCode(box_size=2, border=1)
         qr.add_data(full_url)
