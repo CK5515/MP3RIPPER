@@ -1,5 +1,7 @@
 import base64
+import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -11,7 +13,8 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
+from urllib.request import Request, urlopen
 
 import qrcode
 import yt_dlp
@@ -105,8 +108,17 @@ def base_ydl_opts() -> dict:
     return opts
 
 
+class NoMatch(Exception):
+    """The video didn't pass the duration check (wrong song)."""
+
+
+def safe_name(name: str) -> str:
+    return yt_dlp.utils.sanitize_filename(name, restricted=False)[:180].strip() or "audio"
+
+
 def download_mp3(url: str, output_dir: Path, prefix: str = "",
-                 album: str = None, track: int = None) -> Path:
+                 album: str = None, track: int = None, name: str = None,
+                 tags: dict = None, expected_duration: float = None) -> Path:
     """Download one video's best audio stream and convert it to a real MP3.
 
     The yt-dlp part (network + JS challenge) is limited by YTDLP_SLOTS so
@@ -119,6 +131,19 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
         "noplaylist": True,
         "outtmpl": str(output_dir / f"{prefix}%(title).150B [%(id)s].%(ext)s"),
     })
+    if name:
+        # Fixed file name (Spotify tracks): escape % so yt-dlp keeps it literal
+        opts["outtmpl"] = str(output_dir / safe_name(prefix + name)).replace("%", "%%") + ".%(ext)s"
+    if expected_duration:
+        # Reject covers/remixes/long videos *before* downloading anything
+        tolerance = max(8, expected_duration * 0.07)
+
+        def duration_filter(info, *, incomplete=False):
+            d = info.get("duration")
+            if d and abs(d - expected_duration) > tolerance:
+                return f"duration {d}s != expected {expected_duration:.0f}s"
+            return None
+        opts["match_filter"] = duration_filter
     last_err = None
     info = None
     for attempt in range(2):
@@ -131,12 +156,15 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
             msg = str(e)
             # Permanent errors: don't waste time retrying
             if any(s in msg for s in ("Private video", "unavailable", "members-only",
-                                      "removed", "copyright", "age-restricted")):
+                                      "removed", "copyright", "age-restricted",
+                                      "confirm your age")):
                 break
             app.logger.warning(f"Attempt {attempt + 1} failed for {url}: {msg}")
             time.sleep(2)
     if info is None:
         raise RuntimeError(clean_error(last_err))
+    if not info.get("requested_downloads"):
+        raise NoMatch(url)
 
     src = Path(info["requested_downloads"][0]["filepath"])
     dst = src.with_suffix(".mp3")
@@ -149,6 +177,7 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
         "date": (info.get("upload_date") or "")[:4] or None,
         "comment": info.get("webpage_url"),
     }
+    meta.update({k: v for k, v in (tags or {}).items() if v})
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
            "-vn", "-map_metadata", "-1", "-c:a", "libmp3lame",
            "-q:a", "2", "-compression_level", "7", "-id3v2_version", "3"]
@@ -167,7 +196,7 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
 
 def clean_error(e) -> str:
     msg = str(e).replace("ERROR: ", "")
-    if "Sign in to confirm" in msg:
+    if "Sign in to confirm you" in msg and "age" not in msg:
         msg += (" — YouTube is asking for verification. Put a cookies.txt "
                 "next to main.py or set up the PO-token server (see README).")
     return msg[:300]
@@ -191,6 +220,106 @@ def list_playlist(url: str):
     return title, entries
 
 
+
+# Load yt-dlp's extractors/plugins once now; doing it lazily from several
+# download threads at once makes the plugins register twice (noisy errors).
+with yt_dlp.YoutubeDL({"quiet": True}):
+    pass
+
+
+# ------------------------------------------------------------
+# Spotify: read the track list, then find each song on YouTube Music
+# (Spotify audio itself is DRM-protected and can't be downloaded)
+# ------------------------------------------------------------
+SPOTIFY_RE = re.compile(
+    r"(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|spotify:)(playlist|album|track)[/:]([A-Za-z0-9]+)")
+BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/140.0 Safari/537.36")
+
+
+def is_spotify(url: str) -> bool:
+    return bool(SPOTIFY_RE.search(url))
+
+
+def spotify_tracks(url: str) -> dict:
+    """Read a Spotify playlist/album/track from its public embed page (no login)."""
+    m = SPOTIFY_RE.search(url)
+    if not m:
+        raise RuntimeError("That isn't a Spotify playlist, album or song link.")
+    kind, sid = m.groups()
+    req = Request(f"https://open.spotify.com/embed/{kind}/{sid}",
+                  headers={"User-Agent": BROWSER_UA, "Accept-Language": "en"})
+    try:
+        html = urlopen(req, timeout=20).read().decode("utf-8", "replace")
+        data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+                         html, re.S).group(1)
+        entity = json.loads(data)["props"]["pageProps"]["state"]["data"]["entity"]
+    except Exception as e:
+        raise RuntimeError("Couldn't read that Spotify link (is it public?).") from e
+
+    def split_artists(text):
+        return [a.strip() for a in (text or "").replace("\xa0", " ").split(",") if a.strip()]
+
+    name = entity.get("name") or entity.get("title") or "Spotify"
+    if kind == "track":
+        tracks = [{"title": entity.get("title") or name,
+                   "artists": [a["name"] for a in entity.get("artists") or []],
+                   "duration": (entity.get("duration") or 0) / 1000}]
+    else:
+        tracks = [{"title": t.get("title"), "artists": split_artists(t.get("subtitle")),
+                   "duration": (t.get("duration") or 0) / 1000}
+                  for t in entity.get("trackList") or [] if t.get("title")]
+    return {
+        "kind": kind, "name": name, "tracks": tracks,
+        "album_artist": ", ".join(split_artists(entity.get("subtitle"))) if kind == "album" else None,
+        # The public embed only lists the first 100 tracks of a playlist
+        "maybe_truncated": kind == "playlist" and len(tracks) >= 100,
+    }
+
+
+def search_ids(query: str, n: int = 3):
+    """Yield video IDs for a search: YouTube Music "Songs" first, and plain
+    YouTube only if none of those matched (generator, so it's lazy)."""
+    opts = base_ydl_opts()
+    opts.update({"extract_flat": True, "skip_download": True, "playlistend": n})
+    seen = set()
+    for search in (f"https://music.youtube.com/search?q={quote(query)}#songs",
+                   f"ytsearch{n}:{query}"):
+        try:
+            with YTDLP_SLOTS, yt_dlp.YoutubeDL(opts) as ydl:
+                res = ydl.extract_info(search, download=False)
+        except Exception as e:
+            app.logger.warning(f"Search failed ({search}): {e}")
+            continue
+        for e in res.get("entries") or []:
+            if e and e.get("id") and e["id"] not in seen:
+                seen.add(e["id"])
+                yield e["id"]
+
+
+def download_spotify_track(t: dict, output_dir: Path, prefix: str, album: str,
+                           track_no: int = None, album_artist: str = None) -> Path:
+    artists = ", ".join(t["artists"])
+    # "(feat. X)" / "- Remastered 2011" style suffixes hurt search more than help
+    core_title = re.sub(r"\s*[\(\[](feat|with|ft)\.?[^\)\]]*[\)\]]", "", t["title"], flags=re.I)
+    core_title = re.sub(r"\s+-\s+.*(remaster|version|edit|mono|stereo).*$", "", core_title, flags=re.I)
+    query = f"{t['artists'][0] if t['artists'] else ''} {core_title}".strip()
+    tags = {"title": t["title"], "artist": artists, "album": album,
+            "album_artist": album_artist, "track": str(track_no) if track_no else None}
+    name = f"{artists} - {t['title']}" if artists else t["title"]
+    last_err = None
+    for vid in search_ids(query):
+        try:
+            return download_mp3(f"https://www.youtube.com/watch?v={vid}", output_dir, prefix,
+                                name=name, tags=tags, expected_duration=t["duration"] or None)
+        except NoMatch:
+            continue
+        except Exception as e:          # e.g. age-restricted upload: try the next one
+            last_err = e
+            app.logger.warning(f"Candidate {vid} for “{name}” failed: {e}")
+    reason = f" (last error: {last_err})" if last_err else ""
+    raise RuntimeError(f"No matching song found on YouTube for “{name}”{reason}")
+
 # ------------------------------------------------------------
 # Background jobs (so long playlists never hit an HTTP timeout)
 # ------------------------------------------------------------
@@ -203,7 +332,7 @@ def new_job(kind):
     job = {
         "id": job_id, "kind": kind, "state": "starting", "total": 0,
         "done": 0, "failed": [], "message": "", "file": None,
-        "filename": None, "created": time.time(),
+        "filename": None, "notice": None, "created": time.time(),
     }
     with JOBS_LOCK:
         JOBS[job_id] = job
@@ -230,51 +359,91 @@ def run_single(job, url):
         update(job, state="error", message=clean_error(e))
 
 
-def run_playlist(job, url):
+def run_batch(job, title, tasks, notice=None):
+    """Run download tasks in parallel and ZIP the results.
+
+    tasks: list of (index, label, zero-arg callable returning an MP3 Path).
+    """
     job_dir = TEMP_FOLDER / job["id"]
-    job_dir.mkdir()
+    update(job, state="downloading", total=len(tasks), notice=notice,
+           message=f"Downloading {len(tasks)} songs...")
+    results = []
+    with ThreadPoolExecutor(max_workers=ENCODERS) as pool:
+        futures = {pool.submit(fn): (i, label) for i, label, fn in tasks}
+        for fut in as_completed(futures):
+            i, label = futures[fut]
+            try:
+                results.append(fut.result())
+                with JOBS_LOCK:
+                    job["done"] += 1
+            except Exception as e:
+                app.logger.warning(f"Item {i} failed: {e}")
+                with JOBS_LOCK:
+                    job["failed"].append({"index": i, "url": label, "error": str(e)})
+
+    if not results:
+        raise RuntimeError("Every song failed. "
+                           + (job["failed"][0]["error"] if job["failed"] else ""))
+
+    update(job, state="zipping", message="Creating ZIP...")
+    zip_path = job_dir / f"{safe_name(title) or 'playlist'}.zip"
+    # MP3 is already compressed; ZIP_STORED makes zipping near-instant
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+        for p in sorted(results):
+            zf.write(p, arcname=p.name)
+            p.unlink()
+    update(job, state="done", file=str(zip_path), filename=zip_path.name, message="Done")
+
+
+def run_playlist(job, url):
+    (TEMP_FOLDER / job["id"]).mkdir()
     try:
         update(job, state="listing", message="Reading playlist...")
         title, urls = list_playlist(url)
         if not urls:
             raise RuntimeError("No downloadable videos found in this playlist.")
-        update(job, state="downloading", total=len(urls),
-               message=f"Downloading {len(urls)} videos...")
+        job_dir = TEMP_FOLDER / job["id"]
         width = max(2, len(str(len(urls))))
-        results = []
-        with ThreadPoolExecutor(max_workers=ENCODERS) as pool:
-            futures = {
-                pool.submit(download_mp3, u, job_dir, f"{i:0{width}d} - ",
-                            title, i): (i, u)
-                for i, u in enumerate(urls, 1)
-            }
-            for fut in as_completed(futures):
-                i, u = futures[fut]
-                try:
-                    results.append(fut.result())
-                    with JOBS_LOCK:
-                        job["done"] += 1
-                except Exception as e:
-                    app.logger.warning(f"Video {i} failed: {e}")
-                    with JOBS_LOCK:
-                        job["failed"].append({"index": i, "url": u, "error": str(e)})
-
-        if not results:
-            raise RuntimeError("Every video in the playlist failed. "
-                               + (job["failed"][0]["error"] if job["failed"] else ""))
-
-        update(job, state="zipping", message="Creating ZIP...")
-        safe_title = yt_dlp.utils.sanitize_filename(title, restricted=False) or "playlist"
-        zip_path = job_dir / f"{safe_title}.zip"
-        # MP3 is already compressed; ZIP_STORED makes zipping near-instant
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
-            for p in sorted(results):
-                zf.write(p, arcname=p.name)
-                p.unlink()
-        update(job, state="done", file=str(zip_path), filename=zip_path.name,
-               message="Done")
+        tasks = [(i, u, (lambda u=u, i=i: download_mp3(u, job_dir, f"{i:0{width}d} - ", title, i)))
+                 for i, u in enumerate(urls, 1)]
+        run_batch(job, title, tasks)
     except Exception as e:
         app.logger.error(f"Playlist failed: {e}")
+        update(job, state="error", message=clean_error(e))
+
+
+def run_spotify(job, url):
+    job_dir = TEMP_FOLDER / job["id"]
+    job_dir.mkdir()
+    try:
+        update(job, state="listing", message="Reading Spotify link...")
+        sp = spotify_tracks(url)
+        tracks = sp["tracks"]
+        if not tracks:
+            raise RuntimeError("No songs found at that Spotify link.")
+        is_album = sp["kind"] == "album"
+        album = sp["name"] if sp["kind"] != "track" else None
+
+        if sp["kind"] == "track":
+            update(job, state="downloading", total=1, message="Finding song on YouTube...")
+            path = download_spotify_track(tracks[0], job_dir, "", album=None)
+            update(job, state="done", done=1, file=str(path), filename=path.name, message="Done")
+            return
+
+        width = max(2, len(str(len(tracks))))
+        tasks = []
+        for i, t in enumerate(tracks, 1):
+            label = f"{', '.join(t['artists'])} - {t['title']}"
+            fn = (lambda t=t, i=i: download_spotify_track(
+                t, job_dir, f"{i:0{width}d} - ", album,
+                track_no=i if is_album else None, album_artist=sp["album_artist"]))
+            tasks.append((i, label, fn))
+        notice = ("Spotify only shares the first 100 songs of a playlist without "
+                  "logging in, so longer playlists are cut off at 100."
+                  if sp["maybe_truncated"] else None)
+        run_batch(job, sp["name"], tasks, notice)
+    except Exception as e:
+        app.logger.error(f"Spotify job failed: {e}")
         update(job, state="error", message=clean_error(e))
 
 
@@ -413,6 +582,30 @@ HTML_TEMPLATE = """
       clip-path: var(--corners-sm);
     }
 
+    /* ---------- source tabs ---------- */
+    .tabs { display: flex; gap: 10px; margin-bottom: 14px; }
+    .tab {
+      flex: 1; padding: 10px; font-size: 1.05rem; color: var(--ink-soft);
+      background: linear-gradient(180deg, rgba(255,255,255,0.85) 0 48%, rgba(225,238,250,0.85) 48% 100%);
+      box-shadow: inset 0 0 0 var(--px) rgba(127,182,230,0.8);
+    }
+    .tab.active { color: #fff; text-shadow: 2px 2px 0 rgba(0,0,0,0.25); }
+    .tab.active[data-src="youtube"] {
+      background: linear-gradient(180deg, #c9ecff 0 12%, #7cc8ff 12% 48%, #2f95ea 48% 76%, #4fb2ff 76% 100%);
+      box-shadow: inset 0 0 0 var(--px) #1d6fc0;
+    }
+    .tab.active[data-src="spotify"] {
+      background: linear-gradient(180deg, #d8f8b8 0 12%, #96e06a 12% 48%, #3fae2a 48% 76%, #5cc842 76% 100%);
+      box-shadow: inset 0 0 0 var(--px) #2a7d1c;
+    }
+    .hint { display: none; margin: 0 0 22px; font-size: 1rem; color: var(--ink); text-shadow: 0 1px 0 rgba(255,255,255,0.6); }
+    body.spotify .hint { display: block; }
+    body.spotify .playlist-check { display: none; }
+    body.spotify .download-btn {
+      text-shadow: 2px 2px 0 #24701a;
+      background: linear-gradient(180deg, #d8f8b8 0 12%, #96e06a 12% 48%, #3fae2a 48% 76%, #5cc842 76% 100%);
+      box-shadow: inset 0 0 0 var(--px) #2a7d1c, inset 0 var(--px) 0 var(--px) rgba(255,255,255,0.45);
+    }
     .input-group { margin-bottom: 16px; }
     input[type="text"] {
       width: 100%; padding: 14px 16px; font-size: 1.05rem; font-family: inherit; color: var(--ink);
@@ -489,9 +682,17 @@ HTML_TEMPLATE = """
       <small>Or open manually: <code>http://{{ ip_address }}:{{ port }}</code></small>
     </div>
 
+    <div class="tabs">
+      <button class="tab active" data-src="youtube" onclick="setTab('youtube')">▶ YouTube</button>
+      <button class="tab" data-src="spotify" onclick="setTab('spotify')">♫ Spotify</button>
+    </div>
+
     <div class="input-group">
       <input type="text" id="url" placeholder="Paste YouTube URL here..." autocomplete="off" />
     </div>
+
+    <p class="hint">Public Spotify playlists, albums &amp; songs. Each song is
+      matched on YouTube Music and saved as a tagged MP3.</p>
 
     <label class="playlist-check">
       <input type="checkbox" id="isPlaylist">
@@ -510,9 +711,24 @@ HTML_TEMPLATE = """
   <script>
     const $ = id => document.getElementById(id);
 
-    // Auto-tick the playlist box when a playlist-only link is pasted
+    let source = 'youtube';
+    const PLACEHOLDER = {
+      youtube: 'Paste YouTube URL here...',
+      spotify: 'Paste Spotify playlist / album link...'
+    };
+    function setTab(src) {
+      source = src;
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.src === src));
+      document.body.classList.toggle('spotify', src === 'spotify');
+      $('url').placeholder = PLACEHOLDER[src];
+    }
+
     $('url').addEventListener('input', () => {
       const u = $('url').value;
+      // Switch to the right tab for whatever link was pasted
+      if (/spotify\\.com\\/|^spotify:/.test(u)) setTab('spotify');
+      else if (/youtube\\.com\\/|youtu\\.be\\//.test(u)) setTab('youtube');
+      // Auto-tick the playlist box when a playlist-only link is pasted
       if (/[?&]list=/.test(u) && !/[?&]v=|youtu\\.be\\//.test(u)) $('isPlaylist').checked = true;
     });
     $('url').addEventListener('keydown', e => { if (e.key === 'Enter') download(); });
@@ -531,8 +747,8 @@ HTML_TEMPLATE = """
 
     async function download() {
       const url = $('url').value.trim();
-      const isPlaylist = $('isPlaylist').checked;
-      if (!url) { alert('Please enter a YouTube URL'); return; }
+      const isPlaylist = source === 'youtube' && $('isPlaylist').checked;
+      if (!url) { alert('Please paste a link first'); return; }
 
       $('url').value = '';
       $('dlBtn').disabled = true;
@@ -545,7 +761,7 @@ HTML_TEMPLATE = """
         const { job_id } = await getJson('/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url, playlist: isPlaylist })
+          body: JSON.stringify({ url, playlist: isPlaylist, source })
         });
 
         let job, misses = 0;
@@ -559,9 +775,10 @@ HTML_TEMPLATE = """
             $('bar').style.width = pct + '%';
           }
           if (job.state === 'done') break;
-          if (job.kind === 'playlist' && job.state === 'downloading') {
+          if (job.kind !== 'single' && job.state === 'downloading' && job.total > 1) {
             const f = job.failed.length ? ` (${job.failed.length} failed)` : '';
-            $('status').innerText = ` ${job.done} / ${job.total} converted${f}`;
+            const what = job.kind === 'spotify' ? 'songs found & converted' : 'converted';
+            $('status').innerText = ` ${job.done} / ${job.total} ${what}${f}`;
           } else {
             $('status').innerText = ' ' + job.message;
           }
@@ -571,9 +788,12 @@ HTML_TEMPLATE = """
         const fileUrl = '/file/' + job_id;
         let msg = `Success!\\nFile: ${job.filename}`;
         if (job.failed.length) {
-          msg += `\\n ${job.failed.length} video(s) skipped (private/unavailable):\\n`
+          const why = job.kind === 'spotify' ? 'song(s) not found on YouTube'
+                                             : 'video(s) skipped (private/unavailable)';
+          msg += `\\n ${job.failed.length} ${why}:\\n`
                + job.failed.map(f => `#${f.index}: ${f.error}`).join('\\n');
         }
+        if (job.notice) msg += `\\n ${job.notice}`;
         $('status').innerText = msg;
         $('getFileLink').href = fileUrl;
         $('getFile').style.display = 'block';
@@ -604,12 +824,17 @@ def start():
     url = (data.get('url') or '').strip()
     if not url:
         return jsonify({'error': 'No URL provided'}), 400
-    q = parse_qs(urlparse(url).query)
-    # A pure playlist link (no specific video) is always treated as a playlist
-    is_playlist = bool(data.get('playlist')) or ("list" in q and "v" not in q
-                                                 and "youtu.be" not in url)
-    job = new_job("playlist" if is_playlist else "single")
-    target = run_playlist if is_playlist else run_single
+    if is_spotify(url):
+        job, target = new_job("spotify"), run_spotify
+    elif data.get('source') == 'spotify':
+        return jsonify({'error': "That isn't a Spotify playlist, album or song link."}), 400
+    else:
+        q = parse_qs(urlparse(url).query)
+        # A pure playlist link (no specific video) is always treated as a playlist
+        is_playlist = bool(data.get('playlist')) or ("list" in q and "v" not in q
+                                                     and "youtu.be" not in url)
+        job = new_job("playlist" if is_playlist else "single")
+        target = run_playlist if is_playlist else run_single
     threading.Thread(target=target, args=(job, url), daemon=True).start()
     return jsonify({'job_id': job["id"]})
 
