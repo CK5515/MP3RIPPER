@@ -499,7 +499,7 @@ HTML_TEMPLATE = """
     </label>
 
     <div class="button-group">
-      <button class="download-btn" id="dlBtn" onclick="download()">⬇️ Download</button>
+      <button class="download-btn" id="dlBtn" onclick="download()">Download</button>
     </div>
 
     <div class="progress" id="progress"><div id="bar"></div></div>
@@ -539,7 +539,7 @@ HTML_TEMPLATE = """
       $('getFile').style.display = 'none';
       $('progress').style.display = 'block';
       $('bar').style.width = '0';
-      $('status').innerText = '⏳ Starting...';
+      $('status').innerText = ' Starting...';
 
       try {
         const { job_id } = await getJson('/start', {
@@ -561,17 +561,17 @@ HTML_TEMPLATE = """
           if (job.state === 'done') break;
           if (job.kind === 'playlist' && job.state === 'downloading') {
             const f = job.failed.length ? ` (${job.failed.length} failed)` : '';
-            $('status').innerText = `⏳ ${job.done} / ${job.total} converted${f}`;
+            $('status').innerText = ` ${job.done} / ${job.total} converted${f}`;
           } else {
-            $('status').innerText = '⏳ ' + job.message;
+            $('status').innerText = ' ' + job.message;
           }
         }
 
         $('bar').style.width = '100%';
         const fileUrl = '/file/' + job_id;
-        let msg = `✅ Success!\\nFile: ${job.filename}`;
+        let msg = `Success!\\nFile: ${job.filename}`;
         if (job.failed.length) {
-          msg += `\\n⚠️ ${job.failed.length} video(s) skipped (private/unavailable):\\n`
+          msg += `\\n ${job.failed.length} video(s) skipped (private/unavailable):\\n`
                + job.failed.map(f => `#${f.index}: ${f.error}`).join('\\n');
         }
         $('status').innerText = msg;
@@ -579,7 +579,7 @@ HTML_TEMPLATE = """
         $('getFile').style.display = 'block';
         window.location.href = fileUrl;
       } catch (err) {
-        $('status').innerText = `❌ Error: ${err.message}`;
+        $('status').innerText = ` Error: ${err.message}`;
       } finally {
         $('dlBtn').disabled = false;
       }
