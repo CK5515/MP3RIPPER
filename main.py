@@ -826,7 +826,7 @@ HTML_TEMPLATE = """
 </head>
 <body>
   <div class="window"><div class="container">
-    <div class="titlebar"><h2>🎵 Music Installer</h2></div>
+    <div class="titlebar"><h2>🎵 Music RIPPER</h2></div>
 
     <div class="network-info panel">
       <p>Scan to open on your phone</p>
