@@ -36,6 +36,12 @@ On your phone: http://192.168.x.x:5000
     with a live progress bar, then delivered as one ZIP with numbered,
     tagged MP3s (title / artist / album / track number).  
   + Private or deleted videos in a playlist are skipped and listed.
+  + **Spotify tab:** paste a public Spotify playlist, album or song link.
+    Spotify audio itself can't be downloaded (it's DRM-protected), so each
+    song is found on YouTube Music (checked against the Spotify song
+    length to avoid covers/remixes) and saved with Spotify's title,
+    artist, album and track number. Without a Spotify login, only the first
+    100 songs of a playlist are available.
   
 <hr>
 
