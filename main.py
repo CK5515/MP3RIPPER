@@ -116,9 +116,64 @@ def safe_name(name: str) -> str:
     return yt_dlp.utils.sanitize_filename(name, restricted=False)[:180].strip() or "audio"
 
 
+def guess_artist_title(info: dict):
+    """Artist and title for the tags. YouTube Music uploads have real
+    artist/track fields; for ordinary videos, split "Artist - Title" and
+    fall back to the channel name."""
+    title = info.get("track") or info.get("title") or ""
+    artist = ", ".join(info.get("artists") or []) or info.get("artist") or info.get("creator")
+    if artist:
+        return artist, title
+    m = re.match(r"^\s*(.+?)\s+[-\u2013\u2014|]\s+(.+)$", title)
+    if m and not info.get("track"):
+        artist, title = m.groups()
+        # Drop "(Official Video)", "[Lyrics]", "(HD)" ... from the song title
+        title = re.sub(r"\s*[\(\[][^\)\]]*\b(official|lyrics?|audio|video|visuali[sz]er|hd|4k|hq)\b[^\)\]]*[\)\]]",
+                       "", title, flags=re.I).strip() or title
+        return artist.strip(), title
+    channel = info.get("uploader") or info.get("channel") or ""
+    channel = re.sub(r"(\s*-\s*Topic|VEVO)$", "", channel).strip()
+    return channel or None, title
+
+
+def fetch_cover(url: str, dest: Path):
+    """Download a cover image (e.g. Spotify album art); None if it fails."""
+    try:
+        data = urlopen(Request(url, headers={"User-Agent": BROWSER_UA}), timeout=20).read()
+        dest.write_bytes(data)
+        return dest
+    except Exception as e:
+        app.logger.warning(f"Cover download failed ({url}): {e}")
+        return None
+
+
+def encode_mp3(src: Path, dst: Path, meta: dict, cover: Path = None):
+    """Encode to MP3 with ID3 tags and, if given, embedded front-cover art
+    (centre-cropped to a square, as music players show it)."""
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src)]
+    if cover:
+        cmd += ["-i", str(cover), "-map", "0:a", "-map", "1:v",
+                "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj420p",
+                "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(iw,1000)':-2",
+                "-disposition:v", "attached_pic",
+                "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]
+    else:
+        cmd += ["-vn"]
+    cmd += ["-map_metadata", "-1", "-c:a", "libmp3lame",
+            "-q:a", "2", "-compression_level", "7", "-id3v2_version", "3"]
+    for k, v in meta.items():
+        if v:
+            cmd += ["-metadata", f"{k}={v}"]
+    cmd.append(str(dst))
+    # Low priority so encodes never starve the download/JS-challenge side
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          preexec_fn=(lambda: os.nice(10)) if os.name == "posix" else None)
+
+
 def download_mp3(url: str, output_dir: Path, prefix: str = "",
                  album: str = None, track: int = None, name: str = None,
-                 tags: dict = None, expected_duration: float = None) -> Path:
+                 tags: dict = None, expected_duration: float = None,
+                 cover_url: str = None) -> Path:
     """Download one video's best audio stream and convert it to a real MP3.
 
     The yt-dlp part (network + JS challenge) is limited by YTDLP_SLOTS so
@@ -129,6 +184,8 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
     opts.update({
         "format": "bestaudio/best",
         "noplaylist": True,
+        # Video thumbnail for the cover art (unless a better cover is given)
+        "writethumbnail": not cover_url,
         "outtmpl": str(output_dir / f"{prefix}%(title).150B [%(id)s].%(ext)s"),
     })
     if name:
@@ -168,26 +225,27 @@ def download_mp3(url: str, output_dir: Path, prefix: str = "",
 
     src = Path(info["requested_downloads"][0]["filepath"])
     dst = src.with_suffix(".mp3")
+    artist, title = guess_artist_title(info)
     meta = {
-        "title": info.get("track") or info.get("title"),
-        "artist": info.get("artist") or info.get("creator")
-                  or info.get("uploader") or info.get("channel"),
+        "title": title,
+        "artist": artist,
         "album": album or info.get("album"),
         "track": str(track) if track else None,
         "date": (info.get("upload_date") or "")[:4] or None,
         "comment": info.get("webpage_url"),
     }
     meta.update({k: v for k, v in (tags or {}).items() if v})
-    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-           "-vn", "-map_metadata", "-1", "-c:a", "libmp3lame",
-           "-q:a", "2", "-compression_level", "7", "-id3v2_version", "3"]
-    for k, v in meta.items():
-        if v:
-            cmd += ["-metadata", f"{k}={v}"]
-    cmd.append(str(dst))
-    # Low priority so encodes never starve the download/JS-challenge side
-    result = subprocess.run(cmd, capture_output=True, text=True,
-                            preexec_fn=(lambda: os.nice(10)) if os.name == "posix" else None)
+
+    thumbs = [Path(t["filepath"]) for t in info.get("thumbnails") or [] if t.get("filepath")]
+    cover = fetch_cover(cover_url, src.with_suffix(".cover")) if cover_url else None
+    cover = cover or next((t for t in thumbs if t.exists()), None)
+    result = encode_mp3(src, dst, meta, cover)
+    if cover and (result.returncode != 0 or not dst.exists()):
+        # A broken image must never cost us the song: retry without art
+        app.logger.warning(f"Cover art failed for {url}: {result.stderr.strip()[-200:]}")
+        result = encode_mp3(src, dst, meta)
+    for f in thumbs + ([cover] if cover else []):
+        f.unlink(missing_ok=True)
     if result.returncode != 0 or not dst.exists():
         raise RuntimeError(f"MP3 conversion failed: {result.stderr.strip()[-200:]}")
     src.unlink(missing_ok=True)
@@ -202,22 +260,84 @@ def clean_error(e) -> str:
     return msg[:300]
 
 
-def list_playlist(url: str):
+# YouTube "Mix" / radio lists (list=RD...) are auto-generated and nearly
+# endless, so only take the first few songs of one. RDCLAK... lists are
+# real YouTube Music playlists, not mixes.
+MIX_LIMIT = 50
+
+
+def list_id(url: str) -> str:
+    return (parse_qs(urlparse(url).query).get("list") or [""])[0]
+
+
+def is_mix(url: str) -> bool:
+    lid = list_id(url)
+    return lid.startswith("RD") and not lid.startswith("RDCLAK")
+
+
+def is_youtube_video_link(url: str) -> bool:
+    """True for links that point at one specific YouTube video."""
+    p = urlparse(url if "://" in url else "https://" + url)
+    host = p.netloc.lower()
+    if host.endswith("youtu.be"):
+        return True
+    if "youtube" not in host:
+        return False
+    return ("v" in parse_qs(p.query)
+            or re.match(r"/(shorts|live|embed)/[\w-]+", p.path) is not None)
+
+
+def flat_extract(url: str) -> dict:
     """Fast flat extraction: only gets IDs/titles, no per-video requests."""
     opts = base_ydl_opts()
     opts.update({"extract_flat": "in_playlist", "skip_download": True})
+    if is_mix(url):
+        opts["playlistend"] = MIX_LIMIT
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-    title = info.get("title") or "playlist"
-    entries = []
+        return ydl.extract_info(url, download=False)
+
+
+def is_playlist_info(info: dict) -> bool:
+    return info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None
+
+
+def playlist_urls(info: dict, depth: int = 0, seen: set = None) -> list:
+    """Video URLs of a flat-extracted playlist. Nested lists (e.g. the
+    Videos / Shorts / Live tabs of a channel page, or the playlists on a
+    /playlists page) are opened one level deep."""
+    seen = set() if seen is None else seen
+    urls = []
     for entry in info.get("entries") or []:
-        if not entry:
+        if not entry or entry.get("title") in ("[Private video]", "[Deleted video]"):
+            continue
+        ie = entry.get("ie_key")
+        if entry.get("_type") == "playlist" or ie == "YoutubeTab":
+            if entry.get("entries") is not None:
+                # Already expanded inline by yt-dlp (channel home page tabs)
+                urls += playlist_urls(entry, depth, seen)
+            elif depth < 1 and entry.get("url"):
+                try:
+                    urls += playlist_urls(flat_extract(entry["url"]), depth + 1, seen)
+                except Exception as e:
+                    app.logger.warning(f"Skipping sub-list {entry['url']}: {e}")
             continue
         vid = entry.get("id")
-        if not vid or entry.get("title") in ("[Private video]", "[Deleted video]"):
-            continue
-        entries.append(f"https://www.youtube.com/watch?v={vid}")
-    return title, entries
+        if ie == "Youtube" and vid:
+            url = f"https://www.youtube.com/watch?v={vid}"
+        else:
+            url = entry.get("url") or entry.get("webpage_url")
+            if not url and vid:
+                url = f"https://www.youtube.com/watch?v={vid}"
+        key = vid or url
+        if url and key not in seen:
+            seen.add(key)
+            urls.append(url)
+    return urls
+
+
+def list_playlist(url: str, info: dict = None):
+    info = info or flat_extract(url)
+    return info.get("title") or "playlist", playlist_urls(info)
 
 
 
@@ -261,13 +381,18 @@ def spotify_tracks(url: str) -> dict:
         return [a.strip() for a in (text or "").replace("\xa0", " ").split(",") if a.strip()]
 
     name = entity.get("name") or entity.get("title") or "Spotify"
+    # Album art (largest size). Only for albums and single songs: a playlist's
+    # cover isn't the songs' art, so those use the YouTube Music thumbnail.
+    images = (entity.get("visualIdentity") or {}).get("image") or []
+    cover = max(images, key=lambda i: i.get("maxWidth") or 0)["url"] if images else None
     if kind == "track":
         tracks = [{"title": entity.get("title") or name,
                    "artists": [a["name"] for a in entity.get("artists") or []],
-                   "duration": (entity.get("duration") or 0) / 1000}]
+                   "duration": (entity.get("duration") or 0) / 1000, "cover": cover}]
     else:
         tracks = [{"title": t.get("title"), "artists": split_artists(t.get("subtitle")),
-                   "duration": (t.get("duration") or 0) / 1000}
+                   "duration": (t.get("duration") or 0) / 1000,
+                   "cover": cover if kind == "album" else None}
                   for t in entity.get("trackList") or [] if t.get("title")]
     return {
         "kind": kind, "name": name, "tracks": tracks,
@@ -311,7 +436,8 @@ def download_spotify_track(t: dict, output_dir: Path, prefix: str, album: str,
     for vid in search_ids(query):
         try:
             return download_mp3(f"https://www.youtube.com/watch?v={vid}", output_dir, prefix,
-                                name=name, tags=tags, expected_duration=t["duration"] or None)
+                                name=name, tags=tags, expected_duration=t["duration"] or None,
+                                cover_url=t.get("cover"))
         except NoMatch:
             continue
         except Exception as e:          # e.g. age-restricted upload: try the next one
@@ -395,11 +521,11 @@ def run_batch(job, title, tasks, notice=None):
     update(job, state="done", file=str(zip_path), filename=zip_path.name, message="Done")
 
 
-def run_playlist(job, url):
+def run_playlist(job, url, info=None):
     (TEMP_FOLDER / job["id"]).mkdir()
     try:
-        update(job, state="listing", message="Reading playlist...")
-        title, urls = list_playlist(url)
+        update(job, kind="playlist", state="listing", message="Reading playlist...")
+        title, urls = list_playlist(url, info)
         if not urls:
             raise RuntimeError("No downloadable videos found in this playlist.")
         job_dir = TEMP_FOLDER / job["id"]
@@ -410,6 +536,31 @@ def run_playlist(job, url):
     except Exception as e:
         app.logger.error(f"Playlist failed: {e}")
         update(job, state="error", message=clean_error(e))
+
+
+def run_youtube(job, url, want_playlist=False):
+    """Work out whether a link is one video or a playlist/channel, then run it.
+
+    - Box ticked: always the whole playlist (e.g. watch?v=X&list=PL...).
+    - A link to one specific video: just that video (a Mix is never expanded
+      unless asked for).
+    - Anything else (playlist, album, channel, channel tab, other sites):
+      ask yt-dlp what it is.
+    """
+    if want_playlist:
+        return run_playlist(job, url)
+    if is_youtube_video_link(url):
+        return run_single(job, url)
+    update(job, state="listing", message="Checking link...")
+    try:
+        info = flat_extract(url)
+    except Exception as e:
+        # Let the normal single-video path produce the real error message
+        app.logger.warning(f"Link probe failed, trying as single video: {e}")
+        return run_single(job, url)
+    if is_playlist_info(info):
+        return run_playlist(job, url, info)
+    return run_single(job, url)
 
 
 def run_spotify(job, url):
@@ -619,7 +770,7 @@ HTML_TEMPLATE = """
     }
     input[type="text"]::placeholder { color: #6b8db0; }
 
-    .playlist-check { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; cursor: pointer; }
+    .playlist-check { display: none; align-items: center; gap: 12px; margin-bottom: 22px; cursor: pointer; }
     .playlist-check input[type="checkbox"] {
       appearance: none; -webkit-appearance: none; margin: 0; flex: none;
       width: 22px; height: 22px; cursor: pointer; clip-path: var(--corners-sm);
@@ -632,6 +783,7 @@ HTML_TEMPLATE = """
       box-shadow: inset 0 0 0 var(--px) #2f8a1e;
     }
     .playlist-check input[type="checkbox"]:checked::after { content: "✔"; color: #fff; font-size: 14px; text-shadow: 1px 1px 0 #2f8a1e; }
+    .playlist-check.show { display: flex; }
     .playlist-check span { font-size: 1rem; color: var(--ink); user-select: none; text-shadow: 0 1px 0 rgba(255,255,255,0.6); }
 
     /* ---------- aero pixel buttons ---------- */
@@ -693,7 +845,7 @@ HTML_TEMPLATE = """
 
     <label class="playlist-check">
       <input type="checkbox" id="isPlaylist">
-      <span>This is a YouTube PLAYLIST (download all as ZIP)</span>
+      <span>This video is part of a playlist. Download the WHOLE playlist as ZIP</span>
     </label>
 
     <div class="button-group">
@@ -725,8 +877,14 @@ HTML_TEMPLATE = """
       // Switch to the right tab for whatever link was pasted
       if (/spotify\\.com\\/|^spotify:/.test(u)) setTab('spotify');
       else if (/youtube\\.com\\/|youtu\\.be\\//.test(u)) setTab('youtube');
-      // Auto-tick the playlist box when a playlist-only link is pasted
-      if (/[?&]list=/.test(u) && !/[?&]v=|youtu\\.be\\//.test(u)) $('isPlaylist').checked = true;
+      // Playlists and channels are detected automatically by the server.
+      // Only ask when a link points at one video *inside* a playlist
+      // (not a Mix: those are auto-generated and nearly endless).
+      const list = (u.match(/[?&]list=([\\w-]+)/) || [])[1] || '';
+      const isMix = list.startsWith('RD') && !list.startsWith('RDCLAK');
+      const ambiguous = list && !isMix && /[?&]v=|youtu\\.be\\/|\\/shorts\\//.test(u);
+      $('isPlaylist').closest('.playlist-check').classList.toggle('show', !!ambiguous);
+      if (!ambiguous) $('isPlaylist').checked = false;
     });
     $('url').addEventListener('keydown', e => { if (e.key === 'Enter') download(); });
 
@@ -826,12 +984,9 @@ def start():
     elif data.get('source') == 'spotify':
         return jsonify({'error': "That isn't a Spotify playlist, album or song link."}), 400
     else:
-        q = parse_qs(urlparse(url).query)
-        # A pure playlist link (no specific video) is always treated as a playlist
-        is_playlist = bool(data.get('playlist')) or ("list" in q and "v" not in q
-                                                     and "youtu.be" not in url)
-        job = new_job("playlist" if is_playlist else "single")
-        target = run_playlist if is_playlist else run_single
+        # Single video vs playlist/channel is detected in the background
+        job = new_job("single")
+        target = lambda job, url: run_youtube(job, url, bool(data.get('playlist')))
     threading.Thread(target=target, args=(job, url), daemon=True).start()
     return jsonify({'job_id': job["id"]})
 

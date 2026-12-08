@@ -31,10 +31,17 @@ On your phone: http://192.168.x.x:5000
 <hr>
 
   + Paste a YouTube link and tap Download.
-  + For a whole playlist, tick "This is a YouTube PLAYLIST" (ticked
-    automatically for playlist links). Videos are downloaded in parallel
+  + Playlists, albums and channels (`/@name`, `/@name/videos`,
+    `/@name/playlists`, ...) are detected automatically. If you paste a
+    video that you opened from inside a playlist, a box appears asking if
+    you want the whole playlist instead. YouTube "Mix" links (endless
+    auto-generated lists) download just the video you opened. Videos are downloaded in parallel
     with a live progress bar, then delivered as one ZIP with numbered,
     tagged MP3s (title / artist / album / track number).  
+  + Every MP3 gets embedded cover art: the real album cover for Spotify
+    albums and songs, otherwise the YouTube thumbnail cropped to a square
+    (for YouTube Music songs that's the album art). If a video has no
+    artist info, it's taken from "Artist - Title" or the channel name.
   + Private or deleted videos in a playlist are skipped and listed.
   + **Spotify tab:** paste a public Spotify playlist, album or song link.
     Spotify audio itself can't be downloaded (it's DRM-protected), so each
