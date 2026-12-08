@@ -480,7 +480,7 @@ def start_pot_server():
         print("✓ PO-token server started (bgutil, port 4416)")
         return proc
     except Exception as e:
-        print(f"⚠️ Could not start PO-token server: {e}")
+        print(f"Could not start PO-token server: {e}")
         return None
 
 
@@ -674,7 +674,7 @@ HTML_TEMPLATE = """
 </head>
 <body>
   <div class="window"><div class="container">
-    <div class="titlebar"><h2>🎵 YouTube to MP3</h2></div>
+    <div class="titlebar"><h2>🎵 Music Installer</h2></div>
 
     <div class="network-info panel">
       <p>Scan to open on your phone</p>
@@ -683,16 +683,13 @@ HTML_TEMPLATE = """
     </div>
 
     <div class="tabs">
-      <button class="tab active" data-src="youtube" onclick="setTab('youtube')">▶ YouTube</button>
-      <button class="tab" data-src="spotify" onclick="setTab('spotify')">♫ Spotify</button>
+      <button class="tab active" data-src="youtube" onclick="setTab('youtube')">YouTube</button>
+      <button class="tab" data-src="spotify" onclick="setTab('spotify')">Spotify</button>
     </div>
 
     <div class="input-group">
       <input type="text" id="url" placeholder="Paste YouTube URL here..." autocomplete="off" />
     </div>
-
-    <p class="hint">Public Spotify playlists, albums &amp; songs. Each song is
-      matched on YouTube Music and saved as a tagged MP3.</p>
 
     <label class="playlist-check">
       <input type="checkbox" id="isPlaylist">
@@ -714,7 +711,7 @@ HTML_TEMPLATE = """
     let source = 'youtube';
     const PLACEHOLDER = {
       youtube: 'Paste YouTube URL here...',
-      spotify: 'Paste Spotify playlist / album link...'
+      spotify: 'Paste Spotify URL here...'
     };
     function setTab(src) {
       source = src;
