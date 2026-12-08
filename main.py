@@ -700,7 +700,7 @@ HTML_TEMPLATE = """
     </label>
 
     <div class="button-group">
-      <button class="download-btn" id="dlBtn" onclick="download()">⬇️ Download</button>
+      <button class="download-btn" id="dlBtn" onclick="download()">Download</button>
     </div>
 
     <div class="progress" id="progress"><div id="bar"></div></div>
@@ -755,7 +755,7 @@ HTML_TEMPLATE = """
       $('getFile').style.display = 'none';
       $('progress').style.display = 'block';
       $('bar').style.width = '0';
-      $('status').innerText = '⏳ Starting...';
+      $('status').innerText = ' Starting...';
 
       try {
         const { job_id } = await getJson('/start', {
@@ -778,28 +778,28 @@ HTML_TEMPLATE = """
           if (job.kind !== 'single' && job.state === 'downloading' && job.total > 1) {
             const f = job.failed.length ? ` (${job.failed.length} failed)` : '';
             const what = job.kind === 'spotify' ? 'songs found & converted' : 'converted';
-            $('status').innerText = `⏳ ${job.done} / ${job.total} ${what}${f}`;
+            $('status').innerText = ` ${job.done} / ${job.total} ${what}${f}`;
           } else {
-            $('status').innerText = '⏳ ' + job.message;
+            $('status').innerText = ' ' + job.message;
           }
         }
 
         $('bar').style.width = '100%';
         const fileUrl = '/file/' + job_id;
-        let msg = `✅ Success!\\nFile: ${job.filename}`;
+        let msg = `Success!\\nFile: ${job.filename}`;
         if (job.failed.length) {
           const why = job.kind === 'spotify' ? 'song(s) not found on YouTube'
                                              : 'video(s) skipped (private/unavailable)';
-          msg += `\\n⚠️ ${job.failed.length} ${why}:\\n`
+          msg += `\\n ${job.failed.length} ${why}:\\n`
                + job.failed.map(f => `#${f.index}: ${f.error}`).join('\\n');
         }
-        if (job.notice) msg += `\\nℹ️ ${job.notice}`;
+        if (job.notice) msg += `\\n ${job.notice}`;
         $('status').innerText = msg;
         $('getFileLink').href = fileUrl;
         $('getFile').style.display = 'block';
         window.location.href = fileUrl;
       } catch (err) {
-        $('status').innerText = `❌ Error: ${err.message}`;
+        $('status').innerText = ` Error: ${err.message}`;
       } finally {
         $('dlBtn').disabled = false;
       }
