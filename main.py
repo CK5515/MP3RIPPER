@@ -330,7 +330,7 @@ HTML_TEMPLATE = """
     :root {
       --ink: #0b2a4a;
       --ink-soft: #2a5078;
-      --glass: rgba(255, 255, 255, 0.26);
+      --glass: rgba(235, 245, 255, 0.52);
       --glass-strong: rgba(255, 255, 255, 0.55);
       --edge: rgba(255, 255, 255, 0.85);
       --px: 4px;   /* one "pixel" of the pixel-art style */
@@ -357,15 +357,21 @@ HTML_TEMPLATE = """
     }
 
     /* ---------- glass window ---------- */
-    .window { filter: drop-shadow(6px 6px 0 rgba(11, 42, 74, 0.35)); max-width: 460px; width: 100%; }
+    /* Pixel drop shadow drawn as a separate layer: a CSS `filter` on an
+       ancestor would stop backdrop-filter from blurring the page behind. */
+    .window { position: relative; max-width: 460px; width: 100%; }
+    .window::before {
+      content: ""; position: absolute; inset: 0; transform: translate(6px, 6px);
+      background: rgba(11, 42, 74, 0.35); clip-path: var(--corners);
+    }
     .container {
       position: relative;
       clip-path: var(--corners);
       background:
-        linear-gradient(180deg, rgba(255,255,255,0.50) 0, rgba(255,255,255,0.18) 44%, rgba(255,255,255,0.06) 44%, rgba(160,220,255,0.22) 100%),
+        linear-gradient(180deg, rgba(255,255,255,0.55) 0, rgba(255,255,255,0.25) 44%, rgba(255,255,255,0.10) 44%, rgba(170,215,250,0.28) 100%),
         var(--glass);
-      -webkit-backdrop-filter: blur(6px) saturate(170%);
-      backdrop-filter: blur(6px) saturate(170%);
+      -webkit-backdrop-filter: blur(16px) saturate(150%) brightness(1.08);
+      backdrop-filter: blur(16px) saturate(150%) brightness(1.08);
       box-shadow:
         inset 0 0 0 var(--px) var(--edge),
         inset 0 0 0 calc(var(--px)*2) rgba(120, 190, 240, 0.55),
@@ -392,7 +398,7 @@ HTML_TEMPLATE = """
 
     .panel {
       clip-path: var(--corners-sm);
-      background: rgba(255,255,255,0.38);
+      background: rgba(255,255,255,0.55);
       box-shadow: inset 0 0 0 var(--px) rgba(255,255,255,0.75), inset var(--px) var(--px) 0 var(--px) rgba(255,255,255,0.35);
     }
     .network-info { padding: 18px; text-align: center; margin-bottom: 22px; }
@@ -411,7 +417,7 @@ HTML_TEMPLATE = """
     input[type="text"] {
       width: 100%; padding: 14px 16px; font-size: 1.05rem; font-family: inherit; color: var(--ink);
       border: none; outline: none; clip-path: var(--corners-sm);
-      background: rgba(255,255,255,0.72);
+      background: rgba(255,255,255,0.85);
       box-shadow: inset 0 0 0 var(--px) rgba(70,140,210,0.55), inset var(--px) var(--px) 0 var(--px) rgba(11,42,74,0.12);
     }
     input[type="text"]:focus {
@@ -446,11 +452,6 @@ HTML_TEMPLATE = """
     button:hover { filter: brightness(1.08) saturate(1.1); }
     button:active { transform: translateY(2px); }
     button:disabled { filter: grayscale(0.6) opacity(0.7); cursor: wait; }
-    .paste-btn {
-      color: var(--ink);
-      background: linear-gradient(180deg, #ffffff 0 12%, #f1f8ff 12% 48%, #d4e9fb 48% 76%, #e6f3ff 76% 100%);
-      box-shadow: inset 0 0 0 var(--px) #7fb6e6;
-    }
     .download-btn {
       color: #fff; text-shadow: 2px 2px 0 #1a5e9e;
       background: linear-gradient(180deg, #c9ecff 0 12%, #7cc8ff 12% 48%, #2f95ea 48% 76%, #4fb2ff 76% 100%);
@@ -498,7 +499,6 @@ HTML_TEMPLATE = """
     </label>
 
     <div class="button-group">
-      <button class="paste-btn" onclick="pasteFromClipboard()">📋 Paste</button>
       <button class="download-btn" id="dlBtn" onclick="download()">⬇️ Download</button>
     </div>
 
@@ -515,17 +515,7 @@ HTML_TEMPLATE = """
       const u = $('url').value;
       if (/[?&]list=/.test(u) && !/[?&]v=|youtu\\.be\\//.test(u)) $('isPlaylist').checked = true;
     });
-
-    async function pasteFromClipboard() {
-      try {
-        if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("API missing");
-        $('url').value = await navigator.clipboard.readText();
-        $('url').dispatchEvent(new Event('input'));
-        $('status').innerText = '✓ URL pasted from clipboard';
-      } catch (err) {
-        $('status').innerText = '❌ Phone browser blocked clipboard access. Please long-press the text box above and select "Paste".';
-      }
-    }
+    $('url').addEventListener('keydown', e => { if (e.key === 'Enter') download(); });
 
     async function getJson(url, options) {
       const response = await fetch(url, options);
