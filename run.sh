@@ -1,24 +1,11 @@
-#!/bin/bash
-# Get the directory where this script lives
-cd "$(dirname "$0")"
-export PATH="$HOME/.deno/bin:$PATH"
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+VENV_PY="$SCRIPT_DIR/venv/bin/python"
 
-if [ ! -d "venv" ]; then
-    echo "Please run setup.sh first."
-    read -p "Press Enter to close..."
+if [ ! -x "$VENV_PY" ]; then
+    echo "YouTube to MP3 Converter is not set up yet. Run setup.sh or install.sh first." >&2
     exit 1
 fi
 
-# Activate virtual environment
-source venv/bin/activate
-
-# YouTube changes often; yt-dlp ships fixes within days. Keep it current.
-echo "Checking for yt-dlp updates..."
-timeout 60 pip install -U -q --disable-pip-version-check "yt-dlp[default]" \
-    || echo "(update check skipped - offline?)"
-
-# Run the Flask app
-python main.py
-
-# When Flask stops, keep terminal open (so user sees any error)
-read -p "Press Enter to close..."
+exec "$VENV_PY" "$SCRIPT_DIR/launcher.py" "$@"
