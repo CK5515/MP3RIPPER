@@ -11,17 +11,17 @@ Install (one command)
 
 **Linux** (bash):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CK5515/YouTube_To_Mp3_Converter/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/CK5515/MP3RIPPER/master/install.sh | bash
 ```
 
 **Windows** (Command Prompt):
 ```cmd
-curl -fsSL https://raw.githubusercontent.com/CK5515/YouTube_To_Mp3_Converter/master/install.cmd -o "%TEMP%\ytmp3-install.cmd" && "%TEMP%\ytmp3-install.cmd"
+curl -fsSL https://raw.githubusercontent.com/CK5515/MP3RIPPER/master/install.cmd -o "%TEMP%\ytmp3-install.cmd" && "%TEMP%\ytmp3-install.cmd"
 ```
 
 **Windows** (PowerShell):
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/CK5515/YouTube_To_Mp3_Converter/master/install.ps1 -o "$env:TEMP\ytmp3-install.ps1"; & "$env:TEMP\ytmp3-install.ps1"
+curl.exe -fsSL https://raw.githubusercontent.com/CK5515/MP3RIPPER/master/install.ps1 -o "$env:TEMP\ytmp3-install.ps1"; & "$env:TEMP\ytmp3-install.ps1"
 ```
 
 What the installer does:
@@ -38,14 +38,14 @@ What the installer does:
     your Applications menu / Start Menu.
 
 > To pass flags when piping on Linux, use:
-> `curl -fsSL https://raw.githubusercontent.com/CK5515/YouTube_To_Mp3_Converter/master/install.sh | bash -s -- --with-pot`
+> `curl -fsSL https://raw.githubusercontent.com/CK5515/MP3RIPPER/master/install.sh | bash -s -- --with-pot`
 
 Launch & Auto-Updates
 ---------------------
 
   + Double-click the **YouTube to MP3 Converter** icon on your Desktop (or in
     your Applications / Start Menu). No terminal window opens.
-  + On every launch it checks `CK5515/YouTube_To_Mp3_Converter` (`master`) for
+  + On every launch it checks `CK5515/MP3RIPPER` (`master`) for
     updates and fast-forward pulls them automatically (reinstalling Python
     packages if `requirements.txt` changed and keeping `yt-dlp` current).
     - Local edits to tracked files are never overwritten; if a pull is skipped

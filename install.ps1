@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/CK5515/YouTube_To_Mp3_Converter.git"
+$RepoUrl = "https://github.com/CK5515/MP3RIPPER.git"
 $Branch = "master"
 $AppName = "YouTube to MP3 Converter"
 
@@ -147,6 +147,7 @@ function Sync-Repository {
     }
     if (Test-Path (Join-Path $TargetDir ".git")) {
         Write-Host "Updating existing installation..."
+        & git -C $TargetDir remote set-url origin $RepoUrl
         & git -C $TargetDir fetch --quiet origin $Branch
         if ($LASTEXITCODE -eq 0) {
             & git -C $TargetDir diff --quiet

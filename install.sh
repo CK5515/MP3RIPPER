@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_URL="https://github.com/CK5515/YouTube_To_Mp3_Converter.git"
+REPO_URL="https://github.com/CK5515/MP3RIPPER.git"
 BRANCH="master"
 APP_NAME="YouTube to MP3 Converter"
 DESKTOP_ID="youtube-to-mp3-converter.desktop"
@@ -173,6 +173,7 @@ sync_repository() {
 
     if [ -d "$install_dir/.git" ]; then
         echo "Updating existing installation..."
+        git -C "$install_dir" remote set-url origin "$REPO_URL"
         if git -C "$install_dir" fetch --quiet origin "$BRANCH"; then
             if git -C "$install_dir" diff --quiet \
                 && git -C "$install_dir" diff --cached --quiet \
