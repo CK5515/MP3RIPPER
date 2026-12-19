@@ -1,7 +1,7 @@
 MP3RIPPER - YouTube to MP3 Converter
 ====================================
 
-![Background Image of app...being a pixelated windows xp meadow from pinterest](./assets/diagram.png)
+![Background Image of app...being a pixelated windows xp meadow from pinterest](static/background.jpg)
 
 
 One-command install on Linux and Windows. Adds a Desktop icon and menu
