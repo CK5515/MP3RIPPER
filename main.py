@@ -2,9 +2,11 @@ import base64
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -19,14 +21,19 @@ from urllib.request import Request, urlopen
 import qrcode
 import yt_dlp
 from flask import Flask, jsonify, render_template_string, request, send_file
+from werkzeug.serving import make_server
 
 app = Flask(__name__)
 
+APP_ID = "youtube-to-mp3-converter"
 BASE_DIR = Path(__file__).resolve().parent
 TEMP_FOLDER = BASE_DIR / "temp_downloads"
 TEMP_FOLDER.mkdir(exist_ok=True)
 COOKIES_FILE = BASE_DIR / "cookies.txt"          # optional, see README
 POT_SERVER_DIR = BASE_DIR / "bgutil-ytdlp-pot-provider" / "server"
+SHUTDOWN_TOKEN = secrets.token_urlsafe(16)
+SERVER = None
+SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 PORT = 5000
 # How many videos yt-dlp fetches at once. 4 is fast without
@@ -614,10 +621,59 @@ def janitor():
 # ------------------------------------------------------------
 # Optional PO-token server (bgutil). Started automatically if installed.
 # ------------------------------------------------------------
+def configure_stdio():
+    """Avoid crashes when running headless (e.g., pythonw.exe) or on cp1252."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+        elif hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def get_app_version() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(BASE_DIR), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5,
+            creationflags=SUBPROCESS_FLAGS,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def load_update_notice():
+    raw = os.environ.get("MP3_UPDATE_STATUS_JSON", "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and data.get("message"):
+            kind = data.get("kind") if data.get("kind") in ("updated", "warning", "error") else "updated"
+            return {"kind": kind, "message": str(data["message"])}
+    except Exception:
+        pass
+    return None
+
+
+APP_VERSION = get_app_version()
+UPDATE_NOTICE = load_update_notice()
+
+
+def is_local_request() -> bool:
+    return request.remote_addr in ("127.0.0.1", "::1", get_local_ip())
+
+
 def start_pot_server():
     main_ts = POT_SERVER_DIR / "src" / "main.ts"
     modules = POT_SERVER_DIR / "node_modules"
-    deno = shutil.which("deno") or str(Path.home() / ".deno" / "bin" / "deno")
+    deno = shutil.which("deno") or str(Path.home() / ".deno" / "bin" / ("deno.exe" if os.name == "nt" else "deno"))
     if not main_ts.exists() or not modules.is_dir() or not Path(deno).exists():
         return None
     try:
@@ -627,6 +683,7 @@ def start_pot_server():
              "--allow-read=.", "../src/main.ts"],
             cwd=str(modules),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=SUBPROCESS_FLAGS,
         )
         print("✓ PO-token server started (bgutil, port 4416)")
         return proc
@@ -645,6 +702,8 @@ HTML_TEMPLATE = """
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>YouTube to MP3</title>
+  <link rel="icon" type="image/png" href="/static/icon.png">
+  <link rel="shortcut icon" href="/static/icon.ico">
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600&display=swap" rel="stylesheet">
   <style>
     :root {
@@ -707,9 +766,40 @@ HTML_TEMPLATE = """
     }
 
     .titlebar {
+      position: relative;
       display: flex; align-items: center; justify-content: center; gap: 10px;
-      margin: 0 -28px 22px; padding: 30px 28px 14px;
+      margin: 0 -28px 22px; padding: 30px 56px 14px;
       border-bottom: var(--px) solid rgba(255,255,255,0.6);
+    }
+    .stop-btn {
+      position: absolute; right: 16px; top: 22px;
+      flex: none; width: 34px; height: 34px; padding: 0;
+      font-size: 1.25rem; line-height: 1; color: #fff;
+      text-shadow: 1px 1px 0 #7a1212;
+      background: linear-gradient(180deg, #ff9d94 0 18%, #e85548 18% 50%, #c62828 50% 80%, #df493d 80% 100%);
+      box-shadow: inset 0 0 0 var(--px) #8f1d1d, inset 0 var(--px) 0 var(--px) rgba(255,255,255,0.35);
+    }
+    .update-banner {
+      display: flex; align-items: flex-start; gap: 10px;
+      margin-bottom: 16px; padding: 10px 12px; font-size: 0.92rem; line-height: 1.3;
+      clip-path: var(--corners-sm);
+    }
+    .update-banner.updated {
+      background: rgba(215, 248, 198, 0.88);
+      box-shadow: inset 0 0 0 var(--px) rgba(58, 152, 42, 0.7);
+      color: #164810;
+    }
+    .update-banner.warning, .update-banner.error {
+      background: rgba(255, 241, 196, 0.9);
+      box-shadow: inset 0 0 0 var(--px) rgba(204, 138, 22, 0.75);
+      color: #5c3a00;
+    }
+    .update-banner span { flex: 1; }
+    .banner-close {
+      flex: none; width: 24px; height: 24px; padding: 0;
+      font-size: 0.95rem; line-height: 1; color: inherit;
+      background: rgba(255,255,255,0.55);
+      box-shadow: inset 0 0 0 2px rgba(0,0,0,0.18);
     }
     h2 {
       margin: 0; font-weight: 600; font-size: 1.7rem; letter-spacing: 1px; color: #fff;
@@ -826,7 +916,19 @@ HTML_TEMPLATE = """
 </head>
 <body>
   <div class="window"><div class="container">
-    <div class="titlebar"><h2>🎵 Music RIPPER</h2></div>
+    <div class="titlebar">
+      <h2>🎵 Music RIPPER</h2>
+      {% if is_local %}
+      <button class="stop-btn" id="stopBtn" title="Stop server" aria-label="Stop server" onclick="stopServer()">×</button>
+      {% endif %}
+    </div>
+
+    {% if update_notice %}
+    <div class="update-banner {{ update_notice.kind }}" id="updateBanner">
+      <span>{{ update_notice.message }}</span>
+      <button class="banner-close" title="Dismiss" aria-label="Dismiss" onclick="dismissNotice()">×</button>
+    </div>
+    {% endif %}
 
     <div class="network-info panel">
       <p>Scan to open on your phone</p>
@@ -900,6 +1002,32 @@ HTML_TEMPLATE = """
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+    async function dismissNotice() {
+      const el = $('updateBanner');
+      if (el) el.remove();
+      try { await fetch('/dismiss-notice', { method: 'POST', headers: { 'X-Shutdown-Token': {{ shutdown_token|tojson }} } }); }
+      catch (_) {}
+    }
+
+    async function stopServer() {
+      if (!confirm('Stop Music RIPPER? You can reopen it anytime from the desktop icon.')) return;
+      const btn = $('stopBtn');
+      if (btn) btn.disabled = true;
+      try {
+        await getJson('/shutdown', {
+          method: 'POST',
+          headers: { 'X-Shutdown-Token': {{ shutdown_token|tojson }} }
+        });
+        document.querySelector('.container').innerHTML =
+          '<div class="titlebar"><h2>Music RIPPER</h2></div>' +
+          '<div class="network-info panel"><p>Server stopped</p>' +
+          '<small>You can close this browser tab. Launch again from your desktop icon anytime.</small></div>';
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        $('status').innerText = ` Error: ${err.message}`;
+      }
+    }
+
     async function download() {
       const url = $('url').value.trim();
       const isPlaylist = source === 'youtube' && $('isPlaylist').checked;
@@ -968,9 +1096,47 @@ HTML_TEMPLATE = """
 @app.route('/')
 def index():
     local_ip = get_local_ip()
+    local_client = is_local_request()
     qr_b64 = generate_qr_base64(f"http://{local_ip}:{PORT}")
-    return render_template_string(HTML_TEMPLATE, ip_address=local_ip,
-                                  qr_image=qr_b64, port=PORT)
+    return render_template_string(
+        HTML_TEMPLATE,
+        ip_address=local_ip,
+        qr_image=qr_b64,
+        port=PORT,
+        is_local=local_client,
+        shutdown_token=SHUTDOWN_TOKEN if local_client else "",
+        update_notice=UPDATE_NOTICE,
+    )
+
+
+@app.route('/health')
+def health():
+    return jsonify({'app': APP_ID, 'version': APP_VERSION})
+
+
+@app.route('/dismiss-notice', methods=['POST'])
+def dismiss_notice():
+    global UPDATE_NOTICE
+    if not is_local_request():
+        return jsonify({'error': 'Forbidden'}), 403
+    if not secrets.compare_digest(request.headers.get('X-Shutdown-Token', ''), SHUTDOWN_TOKEN):
+        return jsonify({'error': 'Forbidden'}), 403
+    UPDATE_NOTICE = None
+    return jsonify({'ok': True})
+
+
+@app.route('/shutdown', methods=['POST'])
+def shutdown():
+    if not is_local_request():
+        return jsonify({'error': 'Only the host computer can stop the server'}), 403
+    if not secrets.compare_digest(request.headers.get('X-Shutdown-Token', ''), SHUTDOWN_TOKEN):
+        return jsonify({'error': 'Invalid shutdown token'}), 403
+    if SERVER is not None:
+        def _stop():
+            time.sleep(0.25)
+            SERVER.shutdown()
+        threading.Thread(target=_stop, daemon=True).start()
+    return jsonify({'ok': True})
 
 
 @app.route('/start', methods=['POST'])
@@ -1020,6 +1186,7 @@ def get_file(job_id):
 # Start the server
 # ------------------------------------------------------------
 if __name__ == '__main__':
+    configure_stdio()
     # Clear leftovers from a previous run
     shutil.rmtree(TEMP_FOLDER, ignore_errors=True)
     TEMP_FOLDER.mkdir(exist_ok=True)
@@ -1027,6 +1194,7 @@ if __name__ == '__main__':
     pot_proc = start_pot_server()
 
     local_ip = get_local_ip()
+    local_url = f"http://127.0.0.1:{PORT}"
     full_url = f"http://{local_ip}:{PORT}"
 
     print("\n" + "=" * 60)
@@ -1040,15 +1208,22 @@ if __name__ == '__main__':
         print(f"Open this URL on your phone: {full_url}")
 
     print("\n" + "=" * 60)
+    print(f"Version: {APP_VERSION}")
     print(f"yt-dlp version: {yt_dlp.version.__version__}")
-    print(f"Server also available at: {full_url}")
+    print(f"On this PC: {local_url}")
+    print(f"On your phone: {full_url}")
     print("Make sure your phone is on the same Wi-Fi network")
-    print("Press Ctrl+C to stop the server")
+    print("Press Ctrl+C (or click the × button in the UI) to stop the server")
     print("=" * 60 + "\n")
 
-    webbrowser.open(full_url)
+    if os.environ.get("MP3_NO_BROWSER") != "1":
+        webbrowser.open(local_url)
+    SERVER = make_server('0.0.0.0', PORT, app, threaded=True)
     try:
-        app.run(host='0.0.0.0', port=PORT, debug=False, threaded=True)
+        SERVER.serve_forever()
+    except KeyboardInterrupt:
+        pass
     finally:
+        SERVER.server_close()
         if pot_proc:
             pot_proc.terminate()
