@@ -1,6 +1,9 @@
 MP3RIPPER - YouTube to MP3 Converter
 ====================================
 
+![Background Image of app...being a pixelated windows xp meadow from pinterest](./assets/diagram.png)
+
+
 One-command install on Linux and Windows. Adds a Desktop icon and menu
 shortcut so you never need to touch a terminal again. Every launch runs
 silently in the background, opens your browser automatically, and checks
